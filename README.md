@@ -31,7 +31,7 @@ through it — it just needs your Bark URL and encryption key.
 
 ### 🔧 Manual (5 minutes)
 
-**1. Set up your phone's push app**
+**1. Set up your phone's push app** — [full walkthrough below](#the-app-side-what-to-paste-where)
 - **iPhone** — install **Bark** ([App Store](https://apps.apple.com/app/id1403753865) ·
   [docs](https://bark.day.app)), copy the device URL it shows (`https://api.day.app/XXXX`).
   For privacy, enable encryption in Bark → **Settings → Encryption** (AES256 / CBC) with a
@@ -108,6 +108,41 @@ A banner should land on your phone.
 
 ---
 
+## The app side: what to paste where
+
+**iPhone — Bark.** Install it from the App Store, open it, and allow notifications when prompted.
+Skip that and every later step still works while nothing ever appears on the phone.
+
+The app's main screen shows your device URL: `https://api.day.app/` followed by your device key.
+That whole string is `BARK_URL`. One trap — Bark also displays *example* push URLs with extra path
+segments appended (`.../some-title/some-body`) to demonstrate the API. Paste only up through the
+device key, with nothing after it.
+
+Encryption is optional; both are supported:
+
+- **Plaintext** — leave `BARK_KEY` empty. Your notification text passes through Bark's server readable.
+- **Encrypted** — set a key in Bark → **Settings → Encryption**, and paste that identical string
+  into `BARK_KEY`. Bark's server sees only ciphertext.
+
+If you encrypt, three things have to line up: the same key string on both sides, mode **CBC**, and
+an algorithm matching the key's length — `notify.sh` derives the cipher from that length (16 chars
+→ AES128, 24 → AES192, 32 → AES256), so a 32-character key with AES128 selected in the app won't
+decrypt. You don't set an IV; `notify.sh` generates a random one per push and sends it alongside
+the ciphertext.
+
+**Android — ntfy.** Install it, tap **+**, and subscribe to a topic you name yourself. Make it
+unguessable — `agent-push-9f3k2xQ7pLw`, not `agent-push`. ntfy has no end-to-end encryption, so the
+topic name *is* the secret: anyone who guesses it receives your notifications. Your `NTFY_URL` is
+`https://ntfy.sh/` plus that exact topic.
+
+Both values go in `~/.config/agent-notify/config.env` — step 3 above.
+
+**One thing that lives outside the config.** Blocked-on-you alerts only break through Focus if the
+device allows it: Time Sensitive notifications enabled for Bark, and a Focus that permits them.
+Without that, the pushes still arrive — silently.
+
+---
+
 ## What you get
 
 | Event | Notification | Alert |
@@ -171,6 +206,8 @@ the Codex approval delay falls back to the rollout check alone.
   iCloud Private Relay; reinstall Bark if needed.
 - **Raw test works but encrypted doesn't** → the key/algorithm in the Bark app must match
   `BARK_KEY` exactly (32 chars ⇒ AES256 / CBC).
+- **It arrives but stays silent** → blocked-on-you alerts only break through Focus if iOS is
+  allowing **Time Sensitive Notifications** for Bark, and if the active Focus permits them.
 - **No project name / message on Codex** → `notify.sh` takes the project from the event JSON's
   `cwd` (falling back to the working directory) and the message from the same payload; both
   populate in real runs.

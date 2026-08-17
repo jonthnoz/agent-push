@@ -15,6 +15,8 @@ user's **local machine**. Follow these steps precisely; ask before any change yo
 
 ## 1. Collect the backend URL(s) from the user
 - **iPhone (Bark):** have them copy the device URL (`https://api.day.app/XXXX`) → `BARK_URL`.
+  The app also shows example push URLs with extra path segments (`.../title/body`) — check what
+  they paste ends at the device key.
   Encryption (recommended): Bark → **Settings → Encryption**, **AES256 / CBC**, a **32-character
   key** → `BARK_KEY`. If declined, skip (content transits Bark's server in plaintext).
 - **Android (ntfy):** have them subscribe to an **unguessable** topic; the URL is
