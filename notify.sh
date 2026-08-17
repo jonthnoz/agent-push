@@ -24,7 +24,9 @@ ICON_CLAUDE="${ICON_CLAUDE:-https://www.google.com/s2/favicons?sz=128&domain=cla
 
 # --- read the event JSON: argv (Codex) or stdin (Claude Code) --------------
 if [ "$#" -gt 0 ]; then payload="${!#}"; else payload="$(cat)"; fi
-field() { printf '%s' "$payload" | jq -r "$1" 2>/dev/null || true; }
+# `// empty` so a missing key yields "" rather than the string "null" (which is non-empty and
+# would defeat every `[ -n "$x" ]` fallback below).
+field() { printf '%s' "$payload" | jq -r "$1 // empty" 2>/dev/null || true; }
 
 # Fallback only: the docs say Stop provides `last_assistant_message` directly. This reads
 # the transcript for older Claude Code that lacks it — scoped to text since the last genuine
@@ -68,7 +70,8 @@ case "$type" in
     body="$(tool_summary)"; [ -n "$body" ] || body="Waiting for your approval."
     # delayed-send baseline: rollout size + moment + trace-db path, to detect after the delay
     # whether the approval is still pending or was already answered.
-    pr_tp="$(field '.transcript_path')"; pr_size0="$(wc -c < "$pr_tp" 2>/dev/null || echo 0)"
+    pr_tp="$(field '.transcript_path')"
+    pr_size0="$([ -n "$pr_tp" ] && wc -c < "$pr_tp" 2>/dev/null || echo 0)"
     pr_sid="$(field '.session_id')"; pr_ts="$(date +%s)"
     pr_db="$(ls -t "$HOME/.codex"/logs_*.sqlite 2>/dev/null | head -1)"; delay_check=1 ;;
   *approval*)                                 # Codex legacy notify: never emits approvals (kept as a harmless fallback)
