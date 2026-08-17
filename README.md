@@ -4,8 +4,8 @@
 or needs your input** — with the actual last message, an app icon, and a louder alert when
 an agent is *blocked waiting on you*. No server, no domain, free.
 
-- **iPhone / Mac** → [**Bark**](https://github.com/Finb/Bark) (Apple APNs — reliable, with
-  optional **end-to-end encryption**).
+- **iPhone** → [**Bark**](https://bark.day.app) (Apple APNs — reliable, with optional
+  **end-to-end encryption**).
 - **Android** → [**ntfy**](https://ntfy.sh) (no E2E; use a secret topic or self-host for privacy).
 
 A tiny `notify.sh` sends to whichever backend(s) you configure — set one, or both.
@@ -13,7 +13,7 @@ A tiny `notify.sh` sends to whichever backend(s) you configure — set one, or b
 ```mermaid
 flowchart LR
   A["Codex / Claude Code<br/>(local or over SSH)"] -->|on finish / needs-input| B["notify.sh"]
-  B -->|"HTTPS, AES-encrypted (optional)"| C["Bark"] -->|APNs| D["🔔 iPhone / Mac"]
+  B -->|"HTTPS, AES-encrypted (optional)"| C["Bark"] -->|APNs| D["🔔 iPhone"]
   B -->|HTTPS| E["ntfy"] -->|push| F["🔔 Android"]
 ```
 
@@ -32,12 +32,14 @@ through it — it just needs your Bark URL and encryption key.
 ### 🔧 Manual (5 minutes)
 
 **1. Set up your phone's push app**
-- **iPhone / Mac** — install **Bark** → https://apps.apple.com/app/id1403753865 , copy the
-  device URL (`https://api.day.app/XXXX`). For privacy, enable encryption in Bark →
-  **Settings → Encryption** (AES256 / CBC) with a **32-character key**.
-- **Android** — install **ntfy** (Play Store / F-Droid), subscribe to an **unguessable**
-  topic; your URL is `https://ntfy.sh/<that-topic>`. (No E2E — keep the topic secret or
-  self-host ntfy for privacy.)
+- **iPhone** — install **Bark** ([App Store](https://apps.apple.com/app/id1403753865) ·
+  [docs](https://bark.day.app)), copy the device URL it shows (`https://api.day.app/XXXX`).
+  For privacy, enable encryption in Bark → **Settings → Encryption** (AES256 / CBC) with a
+  **32-character key**.
+- **Android** — install **ntfy** ([Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy) ·
+  [F-Droid](https://f-droid.org/packages/io.heckel.ntfy/) · [docs](https://docs.ntfy.sh)),
+  subscribe to an **unguessable** topic; your URL is `https://ntfy.sh/<that-topic>`. (No E2E —
+  keep the topic secret or self-host ntfy for privacy.)
 
 **2. Install the script**
 ```sh
@@ -51,7 +53,7 @@ chmod +x notify.sh
 
 **3. Fill in `~/.config/agent-notify/config.env`** — set the backend(s) you use:
 ```sh
-BARK_URL="https://api.day.app/XXXX"           # iPhone/Mac (empty if none)
+BARK_URL="https://api.day.app/XXXX"           # iPhone (empty if none)
 BARK_KEY="your-32-char-encryption-key"        # optional E2E; empty = plaintext
 NTFY_URL="https://ntfy.sh/your-secret-topic"  # Android (empty if none)
 ```

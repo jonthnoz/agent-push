@@ -7,13 +7,14 @@ user's **local machine**. Follow these steps precisely; ask before any change yo
 ## 0. Preconditions
 - Confirm `curl` and `jq` are installed (and `openssl`, needed only for Bark encryption). If
   `jq` is missing, install it (macOS: `brew install jq`; Debian/Ubuntu: `sudo apt-get install -y jq`).
-- Ask which phone(s) the user has: **iPhone/Mac**, **Android**, or **both**.
-  - iPhone/Mac → the **Bark** app: https://apps.apple.com/app/id1403753865
-  - Android → the **ntfy** app (Play Store / F-Droid).
+- Ask which phone(s) the user has: **iPhone**, **Android**, or **both**.
+  - iPhone → the **Bark** app: https://apps.apple.com/app/id1403753865 (docs: https://bark.day.app)
+  - Android → the **ntfy** app: https://play.google.com/store/apps/details?id=io.heckel.ntfy
+    or https://f-droid.org/packages/io.heckel.ntfy/ (docs: https://docs.ntfy.sh)
 - The machine running the agent must be macOS or Linux (Windows → WSL).
 
 ## 1. Collect the backend URL(s) from the user
-- **iPhone/Mac (Bark):** have them copy the device URL (`https://api.day.app/XXXX`) → `BARK_URL`.
+- **iPhone (Bark):** have them copy the device URL (`https://api.day.app/XXXX`) → `BARK_URL`.
   Encryption (recommended): Bark → **Settings → Encryption**, **AES256 / CBC**, a **32-character
   key** → `BARK_KEY`. If declined, skip (content transits Bark's server in plaintext).
 - **Android (ntfy):** have them subscribe to an **unguessable** topic; the URL is

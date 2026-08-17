@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # agent-push: mobile push when Codex or Claude Code finishes a turn or needs input.
-#   iOS / macOS         -> Bark  (optional end-to-end AES encryption)
+#   iOS                 -> Bark  (optional end-to-end AES encryption)
 #   Android / anything  -> ntfy  (set NTFY_URL; no E2E — use a random topic or self-host)
 # Set BARK_URL and/or NTFY_URL in the config. If both are set, both are notified.
 #
@@ -114,7 +114,7 @@ group="${project:-agents}"
 
 to_hex() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n'; }
 
-# ---------------- Bark (iOS / macOS), optional AES E2E ----------------
+# ---------------- Bark (iOS), optional AES E2E ----------------
 send_bark() {
   local json
   json="$(jq -nc \
