@@ -84,7 +84,7 @@ Ask the user whether a banner arrived on their phone.
 
 ## Optional — richer permission notifications
 Claude's Notification hook has no tool context, so permission prompts show a generic message.
-To include the pending tool (e.g. `Bash: terraform apply`), a `goal:` line from the tool's
+To include the pending tool (e.g. `Bash: terraform apply`), a `Goal:` line from the tool's
 `description` (Bash/Task only), and the question text for AskUserQuestion, add `pending-tool.sh`
 (chmod +x it) as a PreToolUse hook, MERGED into any existing PreToolUse hooks:
 ```json

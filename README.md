@@ -13,7 +13,7 @@ A tiny `notify.sh` sends to whichever backend(s) you configure — set one, or b
 ```mermaid
 flowchart LR
   A["Codex / Claude Code<br/>(local or over SSH)"] -->|on finish / needs-input| B["notify.sh"]
-  B -->|"HTTPS, AES-encrypted"| C["Bark"] -->|APNs| D["🔔 iPhone / Mac"]
+  B -->|"HTTPS, AES-encrypted (optional)"| C["Bark"] -->|APNs| D["🔔 iPhone / Mac"]
   B -->|HTTPS| E["ntfy"] -->|push| F["🔔 Android"]
 ```
 
@@ -116,7 +116,7 @@ A banner should land on your phone.
 | Claude Code needs input | `Claude ⏳ <project>` + the prompt | time-sensitive + rings |
 
 - **Icons**: OpenAI mark for Codex, Claude mark for Claude (override via `ICON_*`).
-- **Grouping**: notifications thread by project.
+- **Grouping**: Bark notifications thread by project.
 - **Blocked-on-you** events (approval / input) use `level=timeSensitive` (breaks through Focus)
   and `call=1` (rings ~30s) so you don't miss them.
 
@@ -134,7 +134,7 @@ Claude Code's `Notification` hook carries **no tool context** (verified — only
 **actual pending call** instead of the generic text:
 
 - the tool + its key arg — `Bash: terraform apply` · `Edit: src/main.rs` · `notion-search: meeting notes` (MCP names cleaned)
-- a **`goal:` line** from the tool's `description`, when it has one (Bash & Task only) — e.g. `goal: Run the tests`
+- a **`Goal:` line** from the tool's `description`, when it has one (Bash & Task only) — e.g. `Goal: Run the tests`
 - for **AskUserQuestion**, the question text, labeled *needs input* rather than *needs approval*
 
 Wire it in `~/.claude/settings.json` (merge into any existing `PreToolUse`):
@@ -149,8 +149,9 @@ Run `chmod +x pending-tool.sh` first. Entirely local (writes a temp file under
 `~/.config/agent-notify/`), opt-in, and `notify.sh` falls back to the generic message without it.
 
 ## Requirements
-`curl`, `jq`, `openssl`. macOS or Linux (Windows via WSL). Install `jq` with
-`brew install jq` or `sudo apt-get install -y jq`.
+`curl`, `jq` (plus `openssl` when `BARK_KEY` is set). macOS or Linux (Windows via WSL). Install
+`jq` with `brew install jq` or `sudo apt-get install -y jq`. `sqlite3` is optional — without it,
+the Codex approval delay falls back to the rollout check alone.
 
 ## Scenarios
 - **Only Codex, only Claude, or both** — wire just what you use.
@@ -168,8 +169,9 @@ Run `chmod +x pending-tool.sh` first. Entirely local (writes a temp file under
   iCloud Private Relay; reinstall Bark if needed.
 - **Raw test works but encrypted doesn't** → the key/algorithm in the Bark app must match
   `BARK_KEY` exactly (32 chars ⇒ AES256 / CBC).
-- **No project name / message on Codex** → `notify.sh` reads the project from the working
-  directory and the message from Codex's event JSON; both populate in real runs.
+- **No project name / message on Codex** → `notify.sh` takes the project from the event JSON's
+  `cwd` (falling back to the working directory) and the message from the same payload; both
+  populate in real runs.
 
 ## License
 MIT — see [LICENSE](LICENSE).
