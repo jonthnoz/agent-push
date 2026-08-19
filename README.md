@@ -1,18 +1,33 @@
 # agent-push
 
-**Get a push notification on your phone the moment Codex or Claude Code finishes a turn
-or needs your input** — with the actual last message, an app icon, and a louder alert when
-an agent is *blocked waiting on you*. No server, no domain, free.
+A tiny shell bridge that sends a push notification to your phone when Codex or Claude Code
+finishes a turn or needs your input.
+
+Designed for walking away from your terminal: run an agent locally or on any remote machine,
+put your phone in your pocket, and come back when it actually needs you.
+
+Free. No daemon, server, domain, or dedicated binary to install — just a small shell script
+using common Unix tools.
 
 - **iPhone** → [**Bark**](https://bark.day.app) (Apple APNs — reliable, with optional
   **end-to-end encryption**).
 - **Android** → [**ntfy**](https://ntfy.sh) (no E2E; use a secret topic or self-host for privacy).
+- Codex + Claude Code
+- The agent's last message and project name are in the notification
 
-A tiny `notify.sh` sends to whichever backend(s) you configure — set one, or both.
+Completed turns are regular notifications. Prompts that are still blocking the agent can be
+time-sensitive and ring, so long-running sessions can be left unattended.
+
+<p align="center">
+  <img src="assets/lockscreen.webp" width="340"
+       alt="iPhone lock screen showing a Codex turn-complete notification and a Claude needs-input notification">
+</p>
+
+`notify.sh` sends to whichever backend(s) you configure — set one, or both.
 
 ```mermaid
 flowchart LR
-  A["Codex / Claude Code<br/>(local or over SSH)"] -->|on finish / needs-input| B["notify.sh"]
+  A["Codex / Claude Code<br/>(local or remote)"] -->|on finish / needs-input| B["notify.sh"]
   B -->|"HTTPS, AES-encrypted (optional)"| C["Bark"] -->|APNs| D["🔔 iPhone"]
   B -->|HTTPS| E["ntfy"] -->|push| F["🔔 Android"]
 ```
@@ -186,9 +201,12 @@ Run `chmod +x pending-tool.sh` first. Entirely local (writes a temp file under
 `~/.config/agent-notify/`), opt-in, and `notify.sh` falls back to the generic message without it.
 
 ## Requirements
-`curl`, `jq` (plus `openssl` when `BARK_KEY` is set). macOS or Linux (Windows via WSL). Install
-`jq` with `brew install jq` or `sudo apt-get install -y jq`. `sqlite3` is optional — without it,
-the Codex approval delay falls back to the rollout check alone.
+**Required:** `curl` and `jq` — install `jq` with `brew install jq` or `sudo apt-get install -y jq`.
+
+**Optional:** `openssl`, only when `BARK_KEY` is set. `sqlite3`, for the Codex approval
+delay — without it, that check falls back to the rollout signal alone.
+
+macOS or Linux (Windows via WSL).
 
 ## Scenarios
 - **Only Codex, only Claude, or both** — wire just what you use.
