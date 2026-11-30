@@ -77,6 +77,8 @@ tool_summary() {
 type="$(field 'if .hookEventName then "agy:" + .hookEventName else .type // .hook_event_name end')"
 case "$type" in
   agent-turn-complete)
+    # Codex's conversation-title job also ends as a turn; its whole reply is {"title": "..."}.
+    [ -z "$(field '."last-assistant-message" | fromjson? | select(type=="object" and keys==["title"]) | "title"')" ] || exit 0
     agent="Codex"; icon="$ICON_CODEX"; emoji="✅"; tag="white_check_mark"; sub="turn complete"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
     body="$(field '."last-assistant-message" // "Turn complete."')" ;;
@@ -119,7 +121,12 @@ case "$type" in
     ntype="$(field '.notification_type')"; perm=0
     case "$ntype" in
       permission_prompt) perm=1 ;;
-      "") case "$body" in *permission*) perm=1 ;; esac ;;   # older Claude Code w/o notification_type
+      idle_prompt) exit 0 ;;                  # the Stop push already carried the reply
+      agent_completed) emoji="✅"; tag="white_check_mark"; sub="done"; level="active"; call=0 ;;  # background agent finished
+      "") case "$body" in                     # older Claude Code w/o notification_type
+            *permission*) perm=1 ;;
+            *"waiting for your input"*) exit 0 ;;
+          esac ;;
     esac
     if [ "$perm" = 1 ]; then
       sub="needs approval"
@@ -197,32 +204,26 @@ approval_answered() {
     AND feedback_log_body LIKE '%Approval {%' AND feedback_log_body LIKE '%${pr_sid}%';")" || return 1
   [ "${n:-0}" -gt 0 ]
 }
-# Auto-review: the guardian (a subagent thread whose review prompt names our session id)
-# returned the verdict {"outcome":"allow"}. Escalations/denials are a different (non-allow)
-# verdict → not matched → we still ping (correct: you're now the one being asked).
-auto_allowed() {
-  _db_ok && _sid_ok || return 1
-  local n; n="$(_sql "SELECT count(*) FROM logs v WHERE v.ts >= ${pr_ts:-0}
-    AND v.target='codex_core::stream_events_utils' AND v.feedback_log_body LIKE '%FinalAnswer%'
-    AND v.feedback_log_body LIKE '%\\\"outcome\\\":\\\"allow\\\"%'  -- value 'allow' then } or ,
-    AND v.thread_id IN (SELECT p.thread_id FROM logs p WHERE p.ts >= ${pr_ts:-0} - 2
-      AND p.target='codex_core::session::handlers'
-      AND p.feedback_log_body LIKE '%Reviewed Codex session id: ${pr_sid}%');")" || return 1
-  [ "${n:-0}" -gt 0 ]
-}
-# Is a guardian still reviewing a request from our session (review started, no verdict yet)?
-# Used only to extend the wait past the delay so a slow auto-review resolves before we decide.
-review_in_flight() {
-  _db_ok && _sid_ok || return 1
-  local n; n="$(_sql "SELECT
-     (SELECT count(*) FROM logs WHERE ts >= ${pr_ts:-0} - 2 AND target='codex_core::session::handlers'
-        AND feedback_log_body LIKE '%Reviewed Codex session id: ${pr_sid}%')
-   - (SELECT count(*) FROM logs WHERE ts >= ${pr_ts:-0} AND target='codex_core::stream_events_utils'
-        AND feedback_log_body LIKE '%FinalAnswer%'
-        AND thread_id IN (SELECT thread_id FROM logs WHERE ts >= ${pr_ts:-0} - 2
-          AND target='codex_core::session::handlers'
-          AND feedback_log_body LIKE '%Reviewed Codex session id: ${pr_sid}%'));")" || return 1
-  [ "${n:-0}" -gt 0 ]
+# Auto-review (guardian v2): the reviewer is a subagent thread whose rollout names our session as
+# parent_thread_id; each review is a turn ending in a JSON verdict {"outcome":"allow"|...}.
+# Prints the state of the latest review since the prompt: allow | deny | pending | "" (none seen).
+guardian_tp=""
+guardian_verdict() {
+  local f
+  if [ -z "$guardian_tp" ] && _sid_ok; then
+    while IFS= read -r f; do
+      head -n1 "$f" | jq -e --arg s "$pr_sid" \
+        '.payload.parent_thread_id==$s and .payload.source.subagent.other=="guardian"' >/dev/null 2>&1 \
+        && { guardian_tp="$f"; break; }
+    done < <(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name '*.jsonl' -mmin -2 2>/dev/null)
+  fi
+  [ -n "$guardian_tp" ] || return 0
+  tail -n 300 "$guardian_tp" | jq -sr --argjson t "$(( ${pr_ts:-0} - 2 ))" '
+    [ .[] | select((.timestamp // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) >= $t)
+      | if .type=="event_msg" and .payload.type=="task_started" then "pending"
+        elif .type=="response_item" and .payload.role=="assistant"
+        then (.payload.content | map(.text? // empty) | join("") | fromjson? | .outcome) // empty
+        else empty end ] | last // empty' 2>/dev/null || true
 }
 
 # Fire-and-forget in a detached child. Codex PermissionRequest hooks run synchronously AND
@@ -236,9 +237,10 @@ if [ "${delay_check:-0}" = 1 ] && [ -n "${pr_tp:-}" ]; then
   ( { deadline=$(( pr_ts + ${NOTIFY_DELAY:-5} )); hard=$(( pr_ts + ${NOTIFY_MAX_WAIT:-30} ))
       while : ; do
         cur="$(wc -c < "$pr_tp" 2>/dev/null || echo 0)"
-        if [ "$cur" != "$pr_size0" ] || approval_answered || auto_allowed; then exit 0; fi
+        verdict="$(guardian_verdict)"
+        if [ "$cur" != "$pr_size0" ] || [ "$verdict" = allow ] || approval_answered; then exit 0; fi
         now="$(date +%s)"
-        if [ "$now" -ge "$deadline" ] && ! { review_in_flight && [ "$now" -lt "$hard" ]; }; then break; fi
+        if [ "$now" -ge "$deadline" ] && ! { [ "$verdict" = pending ] && [ "$now" -lt "$hard" ]; }; then break; fi
         sleep 1
       done
       cur="$(wc -c < "$pr_tp" 2>/dev/null || echo 0)"
