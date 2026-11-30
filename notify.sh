@@ -6,6 +6,7 @@
 #
 #   Codex `notify`    -> the event JSON arrives as the last CLI argument.
 #   Claude Code hooks -> the event JSON arrives on stdin (Stop, Notification).
+#   Antigravity (agy) -> the event JSON arrives on stdin (Stop); camelCase keys.
 #
 # Requires: curl, jq (and openssl only when BARK_KEY is set).
 set -euo pipefail
@@ -21,6 +22,7 @@ fi
 # App icons shown in the notification (override in config.env for crisper logos).
 ICON_CODEX="${ICON_CODEX:-https://www.google.com/s2/favicons?sz=128&domain=openai.com}"
 ICON_CLAUDE="${ICON_CLAUDE:-https://www.google.com/s2/favicons?sz=128&domain=claude.ai}"
+ICON_AGY="${ICON_AGY:-https://www.google.com/s2/favicons?sz=128&domain=antigravity.google}"
 
 # --- read the event JSON: argv (Codex) or stdin (Claude Code) --------------
 if [ "$#" -gt 0 ]; then payload="${!#}"; else payload="$(cat)"; fi
@@ -45,6 +47,19 @@ transcript_last_msg() {
     | last // empty' 2>/dev/null || true
 }
 
+# agy's Stop payload has no message text: take the last reply since the last user prompt.
+agy_last_msg() {
+  local tp; tp="$(field '.transcriptPath')"
+  [ -n "$tp" ] && [ -f "$tp" ] || return 0
+  tail -n 400 "$tp" | jq -sr '
+    reduce .[] as $e ([];
+      if $e.source=="USER_EXPLICIT" then []
+      elif $e.type=="PLANNER_RESPONSE" and ($e.content|type)=="string" and ($e.content|length)>0
+      then . + [$e.content]
+      else . end)
+    | last // empty' 2>/dev/null || true
+}
+
 # Summarize a tool payload (Codex PermissionRequest — same shape as Claude's PreToolUse):
 # "Goal: <description>" on top when present, then "<Tool>: <command/arg>". Mirrors pending-tool.sh.
 tool_summary() {
@@ -58,7 +73,8 @@ tool_summary() {
     | if ($why|type)=="string" and ($why|length)>0 then "Goal: \(($why|gsub("\\s+";" "))[0:200])\n\($what)" else $what end' 2>/dev/null || true
 }
 
-type="$(field '.type // .hook_event_name // empty')"
+# agy reuses Claude's event names, so its events are keyed "agy:<event>" (it alone sends hookEventName).
+type="$(field 'if .hookEventName then "agy:" + .hookEventName else .type // .hook_event_name end')"
 case "$type" in
   agent-turn-complete)
     agent="Codex"; icon="$ICON_CODEX"; emoji="✅"; tag="white_check_mark"; sub="turn complete"; level="active"; call=0
@@ -78,6 +94,17 @@ case "$type" in
     agent="Codex"; icon="$ICON_CODEX"; emoji="⏳"; tag="hourglass"; sub="needs approval"; level="timeSensitive"; call=1
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
     body="$(field '."last-assistant-message" // "Waiting for your approval."')" ;;
+  agy:Stop)                                   # Antigravity CLI: execution loop ended
+    printf '{}\n'                             # agy reads a JSON object from stdout; {} lets it stop
+    reason="$(field '.terminationReason')"
+    [ "$reason" != USER_CANCELED ] || exit 0  # you cancelled it, so you're at the terminal
+    [ "$(field '.fullyIdle | tostring')" != false ] || exit 0  # background tasks will wake it again
+    agent="Antigravity"; icon="$ICON_AGY"; emoji="✅"; tag="white_check_mark"; sub="done"; level="active"; call=0
+    project="$(field '.cwd')"; project="${project##*/}"
+    body="$(agy_last_msg)"; [ -n "$body" ] || body="Finished."
+    if [ "$reason" = ERROR ]; then
+      emoji="⚠️"; tag="warning"; sub="stopped on error"; body="$(field '.error // "Stopped on an error."')"
+    fi ;;
   Stop)                                       # Claude Code: finished responding
     agent="Claude"; icon="$ICON_CLAUDE"; emoji="✅"; tag="white_check_mark"; sub="done"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"

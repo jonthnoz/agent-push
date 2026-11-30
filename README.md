@@ -12,7 +12,7 @@ using common Unix tools.
 - **iPhone** → [**Bark**](https://bark.day.app) (Apple APNs — reliable, with optional
   **end-to-end encryption**).
 - **Android** → [**ntfy**](https://ntfy.sh) (no E2E; use a secret topic or self-host for privacy).
-- Codex + Claude Code
+- Codex, Claude Code + Antigravity (`agy`)
 - The agent's last message and project name are in the notification
 
 Completed turns are regular notifications. Prompts that are still blocking the agent can be
@@ -115,6 +115,23 @@ system gets "done"-only via `notify`.
 ```
 </details>
 
+<details><summary><b>Antigravity (<code>agy</code>)</b> — <code>~/.gemini/config/hooks.json</code> (add next to existing entries)</summary>
+
+```json
+{
+  "agent-push": {
+    "Stop": [
+      { "type": "command", "command": "/Users/you/git/agent-push/notify.sh" }
+    ]
+  }
+}
+```
+
+You get a push when a turn ends, with the agent's last reply, or a ⚠️ push if it stopped on an
+error. Turns you cancel and pauses while background tasks still run stay quiet. agy has no hook
+for permission prompts, so approvals show only in your terminal.
+</details>
+
 **5. Test**
 ```sh
 ./notify.sh '{"type":"agent-turn-complete","last-assistant-message":"agent-push test ✅"}'
@@ -166,6 +183,7 @@ Without that, the pushes still arrive — silently.
 | Codex needs approval | `Codex ⏳ <project>` + the pending tool + `Goal:` | time-sensitive + rings |
 | Claude Code finishes | `Claude ✅ <project>` + last message | normal |
 | Claude Code needs input | `Claude ⏳ <project>` + the prompt | time-sensitive + rings |
+| Antigravity finishes | `Antigravity ✅ <project>` + last message | normal |
 
 - **Icons**: OpenAI mark for Codex, Claude mark for Claude (override via `ICON_*`).
 - **Grouping**: Bark notifications thread by project.

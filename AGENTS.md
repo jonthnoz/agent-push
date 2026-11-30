@@ -72,6 +72,18 @@ The `PermissionRequest` event only exists on Codex >= ~0.144; older Codex gets "
 CRITICAL: **merge** into any existing `hooks` object — do not overwrite other hooks.
 Validate the file is valid JSON afterwards (`jq . ~/.claude/settings.json`).
 
+**Antigravity (`agy`)** — in `~/.gemini/config/hooks.json` (create it if absent):
+```json
+{
+  "agent-push": {
+    "Stop": [ { "type": "command", "command": "/ABS/PATH/notify.sh" } ]
+  }
+}
+```
+If the file exists, add the `"agent-push"` key beside the existing ones; never overwrite them.
+Validate afterwards (`jq . ~/.gemini/config/hooks.json`). agy has no permission-prompt hook, so
+tell the user they get "done" pushes only; approvals stay in the terminal.
+
 ## 4. Test end-to-end
 ```sh
 /ABS/PATH/notify.sh '{"type":"agent-turn-complete","last-assistant-message":"agent-push test ✅"}'
