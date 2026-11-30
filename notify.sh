@@ -91,7 +91,7 @@ case "$type" in
     pr_tp="$(field '.transcript_path')"
     pr_size0="$([ -n "$pr_tp" ] && wc -c < "$pr_tp" 2>/dev/null || echo 0)"
     pr_sid="$(field '.session_id')"; pr_ts="$(date +%s)"
-    pr_db="$(ls -t "$HOME/.codex"/logs_*.sqlite 2>/dev/null | head -1)"; delay_check=1 ;;
+    pr_db="$(ls -t "$HOME/.codex"/logs_*.sqlite 2>/dev/null | head -1 || true)"; delay_check=1 ;;
   *approval*)                                 # Codex legacy notify: never emits approvals (kept as a harmless fallback)
     agent="Codex"; icon="$ICON_CODEX"; emoji="⏳"; tag="hourglass"; sub="needs approval"; level="timeSensitive"; call=1
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
@@ -143,7 +143,7 @@ case "$type" in
 esac
 
 title="${agent} ${emoji}${project:+ ${project}}"
-body="$(printf '%s' "$body" | head -c 500)"; [ -n "$body" ] || body="(no message)"
+body="${body:0:500}"; [ -n "$body" ] || body="(no message)"
 group="${project:-agents}"
 
 to_hex() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n'; }
