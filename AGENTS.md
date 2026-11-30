@@ -53,11 +53,8 @@ If a `notify` line already exists, DON'T silently replace it — show the user, 
 Two things to tell the user about the hook: (1) on the next Codex start they'll get a **"Review hooks"**
 prompt — they must pick **Trust all and continue** or it won't run (trust is keyed to the config entry —
 command/matcher — so editing `notify.sh` later does NOT re-prompt; changing the `config.toml` hook does);
-(2) approval pushes are **delayed `NOTIFY_DELAY` seconds (default 5)** and sent only if they still haven't
-acted — a manual decision in Codex's trace db (`~/.codex/logs_*.sqlite`) or an `allow` verdict in the
-guardian subagent's session file counts as resolved. So prompts answered
-quickly, auto-approved by the reviewer, or approved-but-then-running-a-long-silent-command all stay silent;
-only ones left sitting ping. `NOTIFY_DELAY=0` disables the delay.
+(2) approval pushes are **delayed `NOTIFY_DELAY` seconds (default 5)**: prompts answered quickly or auto-approved
+by Codex's reviewer stay silent; only ones left sitting ping. `NOTIFY_DELAY=0` disables the delay.
 The `PermissionRequest` event only exists on Codex >= ~0.144; older Codex gets "done"-only via `notify`.
 
 **Claude Code** — in `~/.claude/settings.json`, add under `"hooks"`:

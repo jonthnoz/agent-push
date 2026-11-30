@@ -92,11 +92,9 @@ command = "/Users/you/git/agent-push/notify.sh"
 
 On the next Codex start you'll get a **"Review hooks"** prompt — pick **Trust all and continue**
 (re-prompts only if you change the hook's `config.toml` entry — command/matcher — not when you edit
-`notify.sh`). The push is **delayed `NOTIFY_DELAY` seconds (default 5)**
-and sent unless that request was resolved — you answered it (Codex's trace db, `~/.codex/logs_*.sqlite`)
-or the automatic reviewer allowed it (read from the guardian subagent's own session file). So prompts you approve/deny quickly, ones the
-reviewer auto-approves, and even ones you approve that then run a long silent command all stay quiet; only
-ones you leave sitting ping. Set `NOTIFY_DELAY=0` to fire immediately. Older Codex without the hooks
+`notify.sh`). The push is **delayed `NOTIFY_DELAY` seconds (default 5)**:
+prompts you answer quickly, or that Codex's automatic reviewer approves, stay quiet; only ones you leave
+sitting ping. Set `NOTIFY_DELAY=0` to fire immediately. Older Codex without the hooks
 system gets "done"-only via `notify`.
 </details>
 
