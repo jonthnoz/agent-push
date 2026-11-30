@@ -74,6 +74,13 @@ tool_summary() {
 }
 
 # agy reuses Claude's event names, so its events are keyed "agy:<event>" (it alone sends hookEventName).
+# Epoch nanoseconds, or "" where neither bash 5 nor GNU date offers sub-second time (macOS).
+now_ns() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s000' "${EPOCHREALTIME//[.,]/}"; return; fi
+  local n; n="$(date +%s%N 2>/dev/null)"
+  case "$n" in *[!0-9]*|"") ;; *) printf '%s' "$n" ;; esac
+}
+
 type="$(field 'if .hookEventName then "agy:" + .hookEventName else .type // .hook_event_name end')"
 case "$type" in
   agent-turn-complete)
@@ -88,7 +95,14 @@ case "$type" in
     body="$(tool_summary)"; [ -n "$body" ] || body="Waiting for your approval."
     # delayed send: remember the session, moment and trace db, to check after the delay
     # whether this request was already resolved.
-    pr_sid="$(field '.session_id')"; pr_ts="$(date +%s)"
+    pr_sid="$(field '.session_id')"; pr_ts="$(date +%s)"; pr_ns="$(now_ns)"
+    # Exact prompt time when the clock has it. Otherwise whole seconds, rounded safely per check:
+    # an answer must come after this second (an earlier answer can share it), a review may start in it.
+    if [ -n "$pr_ns" ]; then
+      pr_ts=$(( pr_ns / 1000000000 )); answered_after_ns=$pr_ns; review_from_ms=$(( pr_ns / 1000000 ))
+    else
+      answered_after_ns=$(( pr_ts * 1000000000 + 999999999 )); review_from_ms=$(( pr_ts * 1000 ))
+    fi
     pr_db="$(ls -t "$HOME/.codex"/logs_*.sqlite 2>/dev/null | head -1 || true)"; delay_check=1 ;;
   *approval*)                                 # Codex legacy notify: never emits approvals (kept as a harmless fallback)
     agent="Codex"; icon="$ICON_CODEX"; emoji="⏳"; tag="hourglass"; sub="needs approval"; level="timeSensitive"; call=1
@@ -197,7 +211,8 @@ _sid_ok() { case "${pr_sid:-}" in *[!0-9a-f-]*|"") return 1 ;; *) return 0 ;; es
 # Manual: you approved or denied (an ExecApproval submission on our session after the prompt).
 approval_answered() {
   _db_ok && _sid_ok || return 1
-  local n; n="$(_sql "SELECT count(*) FROM logs WHERE ts > ${pr_ts:-0}
+  local n; n="$(_sql "SELECT count(*) FROM logs WHERE ts >= ${pr_ts:-0}
+    AND ts * 1000000000 + ts_nanos > ${answered_after_ns:-0}
     AND target='codex_core::session::handlers'
     AND feedback_log_body LIKE '%Approval {%' AND feedback_log_body LIKE '%${pr_sid}%';")" || return 1
   [ "${n:-0}" -gt 0 ]
@@ -213,16 +228,18 @@ guardian_verdict() {
     head -n1 "$f" | jq -e --arg s "$pr_sid" \
       '.payload.parent_thread_id==$s and .payload.source.subagent.other=="guardian"' >/dev/null 2>&1 || continue
     tail -n 300 "$f" | jq -sc '
-      def secs: .timestamp // "" | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0;
+      def ms: (.timestamp // "") as $s
+        | ($s | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) * 1000
+          + ((($s | capture("\\.(?<f>[0-9]+)Z$") | .f) // "0") + "00" | .[0:3] | tonumber);
       reduce .[] as $e ([];
         if $e.type=="event_msg" and $e.payload.type=="task_started"
-        then . + [{start: ($e | secs), outcome: "pending"}]
+        then . + [{start: ($e | ms), outcome: "pending"}]
         elif $e.type=="response_item" and $e.payload.role=="assistant" and length > 0
         then (($e.payload.content | map(.text? // empty) | join("") | fromjson? | .outcome) // null) as $o
              | if $o then .[-1].outcome = $o else . end
         else . end) | .[]' 2>/dev/null
   done < <(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name '*.jsonl' -mmin -2 2>/dev/null) \
-  | jq -sr --argjson t "${pr_ts:-0}" 'map(select(.start >= $t)) | sort_by(.start) | first | .outcome // empty' \
+  | jq -sr --argjson t "${review_from_ms:-0}" 'map(select(.start >= $t)) | sort_by(.start) | first | .outcome // empty' \
       2>/dev/null || true
 }
 
