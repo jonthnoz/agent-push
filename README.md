@@ -93,9 +93,8 @@ command = "/Users/you/git/agent-push/notify.sh"
 On the next Codex start you'll get a **"Review hooks"** prompt — pick **Trust all and continue**
 (re-prompts only if you change the hook's `config.toml` entry — command/matcher — not when you edit
 `notify.sh`). The push is **delayed `NOTIFY_DELAY` seconds (default 5)**
-and sent only if you still haven't acted — detected by the session rollout still being frozen, no manual decision in
-Codex's trace db (`~/.codex/logs_*.sqlite`), and no `allow` verdict from the automatic reviewer
-(read from the guardian subagent's own session file). So prompts you approve/deny quickly, ones the
+and sent unless that request was resolved — you answered it (Codex's trace db, `~/.codex/logs_*.sqlite`)
+or the automatic reviewer allowed it (read from the guardian subagent's own session file). So prompts you approve/deny quickly, ones the
 reviewer auto-approves, and even ones you approve that then run a long silent command all stay quiet; only
 ones you leave sitting ping. Set `NOTIFY_DELAY=0` to fire immediately. Older Codex without the hooks
 system gets "done"-only via `notify`.
@@ -128,7 +127,7 @@ system gets "done"-only via `notify`.
 ```
 
 You get a push when a turn ends, with the agent's last reply, or a ⚠️ push if it stopped on an
-error. Turns you cancel and pauses while background tasks still run stay quiet. agy has no hook
+error or hit its token or invocation limit. Turns you cancel and pauses while background tasks still run stay quiet. agy has no hook
 for permission prompts, so approvals show only in your terminal.
 </details>
 
@@ -222,7 +221,7 @@ Run `chmod +x pending-tool.sh` first. Entirely local (writes a temp file under
 **Required:** `curl` and `jq` — install `jq` with `brew install jq` or `sudo apt-get install -y jq`.
 
 **Optional:** `openssl`, only when `BARK_KEY` is set. `sqlite3`, for the Codex approval
-delay — without it, that check falls back to the rollout signal alone.
+delay — without it, approvals you answer within the delay still ping.
 
 macOS or Linux (Windows via WSL).
 
