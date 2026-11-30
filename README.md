@@ -181,6 +181,7 @@ Without that, the pushes still arrive — silently.
 | Claude Code finishes | `Claude ✅ <project>` + last message | normal |
 | Claude Code needs input | `Claude ⏳ <project>` + the prompt | time-sensitive + rings |
 | Antigravity finishes | `Antigravity ✅ <project>` + last message | normal |
+| Progress update (opt-in) | `<Agent> 🔄 <project>` + the update | normal |
 
 - **Icons**: OpenAI mark for Codex, Claude mark for Claude (override via `ICON_*`).
 - **Grouping**: Bark notifications thread by project.
@@ -192,6 +193,16 @@ Without that, the pushes still arrive — silently.
 > Codex ≥ 0.144 adds a hooks system; the `PermissionRequest` hook above delivers approval
 > pushes to your phone. Without it (or on older Codex) you get "done"-only, and approval
 > prompts show only in your terminal / desktop banner.
+
+## Optional: follow long tasks
+
+By default you only hear about finished work and prompts that need you. Two settings in
+`config.env` add more, both off by default:
+
+- **`NOTIFY_PROGRESS=1`** sends the lead agent's updates while it waits on background work, labeled
+  🔄 update (Antigravity and Claude Code; Codex has no mid-turn updates).
+- **`NOTIFY_SUBAGENTS=codex`** sends Codex subagent completions, the closest thing Codex has to
+  progress updates. **`all`** also sends Antigravity worker completions.
 
 ## Optional: richer Claude permission prompts
 

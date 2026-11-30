@@ -94,6 +94,12 @@ Ask the user whether a banner arrived on their phone.
 - Nothing at all, even raw → the Bark app isn't receiving APNS: check Notification permission for
   Bark, disable any VPN/DNS blocker or iCloud Private Relay, reinstall Bark.
 
+## Optional — follow long tasks
+Ask the user whether they want, beyond "done" and "needs you" pushes: progress updates from a lead agent
+while it waits on background work (`NOTIFY_PROGRESS=1`; Antigravity and Claude Code), and subagent
+completions (`NOTIFY_SUBAGENTS=codex` for Codex only, `all` to include Antigravity workers). Both are
+off by default; set them in `config.env`.
+
 ## Optional — richer permission notifications
 Claude's Notification hook has no tool context, so permission prompts show a generic message.
 To include the pending tool (e.g. `Bash: terraform apply`), a `Goal:` line from the tool's

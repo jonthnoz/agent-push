@@ -82,10 +82,18 @@ now_ns() {
 }
 
 type="$(field 'if .hookEventName then "agy:" + .hookEventName else .type // .hook_event_name end')"
+# Who sent it (lead or subagent) and whether the agent is done or still working in the background.
+# Unknown stays lead/final, so the push goes out as before.
+role=lead; phase=final; harness=""
 case "$type" in
   agent-turn-complete)
     # Codex's conversation-title job also ends as a turn; its whole reply is {"title": "..."}.
     [ -z "$(field '."last-assistant-message" | fromjson? | select(type=="object" and keys==["title"]) | "title"')" ] || exit 0
+    harness=codex; tid="$(field '."thread-id"')"
+    case "$tid" in *[!0-9a-f-]*|"") ;; *)
+      tf="$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$tid.jsonl" 2>/dev/null | head -1)"
+      [ -n "$tf" ] && head -n1 "$tf" | jq -e '.payload.source.subagent? != null' >/dev/null 2>&1 && role=subagent ;;
+    esac
     agent="Codex"; icon="$ICON_CODEX"; emoji="✅"; tag="white_check_mark"; sub="turn complete"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
     body="$(field '."last-assistant-message" // "Turn complete."')" ;;
@@ -112,7 +120,12 @@ case "$type" in
     printf '{}\n'                             # agy reads a JSON object from stdout; {} lets it stop
     reason="$(field '.terminationReason')"
     [ "$reason" != USER_CANCELED ] || exit 0  # you cancelled it, so you're at the terminal
-    [ "$(field '.fullyIdle | tostring')" != false ] || exit 0  # background tasks will wake it again
+    harness=agy
+    [ "$(field '.fullyIdle | tostring')" != false ] || phase=interim  # background tasks will wake it again
+    agy_tp="$(field '.transcriptPath')"      # a worker's first record is a message from its lead
+    [ -f "$agy_tp" ] && head -n1 "$agy_tp" \
+      | jq -e '.type=="SYSTEM_MESSAGE" and ((.content // "") | test("sender=[0-9a-f-]{36}"))' >/dev/null 2>&1 \
+      && role=subagent
     agent="Antigravity"; icon="$ICON_AGY"; emoji="✅"; tag="white_check_mark"; sub="done"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"
     body="$(agy_last_msg)"; [ -n "$body" ] || body="Finished."
@@ -122,6 +135,8 @@ case "$type" in
     case "$reason" in MAX_INVOCATIONS|MAX_FORCED_INVOCATIONS|MAX_TOKEN_BUDGET_EXCEEDED)
       emoji="⚠️"; tag="warning"; sub="stopped: limit reached" ;; esac ;;
   Stop)                                       # Claude Code: finished responding
+    harness=claude
+    [ "$(field '.background_tasks | length')" -gt 0 ] 2>/dev/null && phase=interim
     agent="Claude"; icon="$ICON_CLAUDE"; emoji="✅"; tag="white_check_mark"; sub="done"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"
     body="$(field '.last_assistant_message')"        # authoritative field (per docs)
@@ -155,6 +170,15 @@ case "$type" in
     project=""
     body="$(field '."last-assistant-message" // .message // "Notification"')" ;;
 esac
+
+# Opt-in (config.env): subagent completions and the lead's updates while it waits on background work.
+if [ "$role" = subagent ]; then
+  case "${NOTIFY_SUBAGENTS:-off}" in all) ;; codex) [ "$harness" = codex ] || exit 0 ;; *) exit 0 ;; esac
+fi
+if [ "$phase" = interim ]; then
+  [ "${NOTIFY_PROGRESS:-0}" = 1 ] || exit 0
+  emoji="🔄"; tag="arrows_counterclockwise"; sub="update"
+fi
 
 title="${agent} ${emoji}${project:+ ${project}}"
 body="${body:0:500}"; [ -n "$body" ] || body="(no message)"
