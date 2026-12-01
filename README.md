@@ -202,7 +202,7 @@ By default you only hear about finished work and prompts that need you. Two sett
 - **`NOTIFY_PROGRESS=1`** sends the lead agent's updates while it waits on background work, labeled
   🔄 update (Antigravity and Claude Code; Codex has no mid-turn updates).
 - **`NOTIFY_SUBAGENTS=codex`** sends Codex subagent completions, the closest thing Codex has to
-  progress updates. **`all`** also sends Antigravity worker completions.
+  progress updates. **`all`** also sends Antigravity worker and Claude Code teammate completions.
 
 ## Optional: richer Claude permission prompts
 

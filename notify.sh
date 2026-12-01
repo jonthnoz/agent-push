@@ -137,6 +137,9 @@ case "$type" in
   Stop)                                       # Claude Code: finished responding
     harness=claude
     [ "$(field '.background_tasks | length')" -gt 0 ] 2>/dev/null && phase=interim
+    cl_tp="$(field '.transcript_path')"         # an agent-team teammate's records name its team
+    [ -f "$cl_tp" ] && [ -n "$(head -n 50 "$cl_tp" | jq -rs 'map(select(.cwd))[0].teamName // empty' 2>/dev/null)" ] \
+      && role=subagent
     agent="Claude"; icon="$ICON_CLAUDE"; emoji="✅"; tag="white_check_mark"; sub="done"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"
     body="$(field '.last_assistant_message')"        # authoritative field (per docs)

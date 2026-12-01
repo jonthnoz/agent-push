@@ -97,7 +97,7 @@ Ask the user whether a banner arrived on their phone.
 ## Optional — follow long tasks
 Ask the user whether they want, beyond "done" and "needs you" pushes: progress updates from a lead agent
 while it waits on background work (`NOTIFY_PROGRESS=1`; Antigravity and Claude Code), and subagent
-completions (`NOTIFY_SUBAGENTS=codex` for Codex only, `all` to include Antigravity workers). Both are
+completions (`NOTIFY_SUBAGENTS=codex` for Codex only, `all` to include Antigravity workers and Claude Code teammates). Both are
 off by default; set them in `config.env`.
 
 ## Optional — richer permission notifications
