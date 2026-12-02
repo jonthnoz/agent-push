@@ -136,7 +136,10 @@ case "$type" in
       emoji="⚠️"; tag="warning"; sub="stopped: limit reached" ;; esac ;;
   Stop)                                       # Claude Code: finished responding
     harness=claude
-    [ "$(field '.background_tasks | length')" -gt 0 ] 2>/dev/null && phase=interim
+    # still working while background work runs; a monitor without a command is a subscription
+    # (e.g. an artifact's live updates), not work that will finish
+    [ "$(field '[.background_tasks[]? | select(.type != "monitor" or .command != null)] | length')" -gt 0 ] 2>/dev/null \
+      && phase=interim
     cl_tp="$(field '.transcript_path')"         # an agent-team teammate's records name its team
     [ -f "$cl_tp" ] && [ -n "$(head -n 50 "$cl_tp" | jq -rs 'map(select(.cwd))[0].teamName // empty' 2>/dev/null)" ] \
       && role=subagent
