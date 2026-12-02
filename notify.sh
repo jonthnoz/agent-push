@@ -112,6 +112,27 @@ case "$type" in
       answered_after_ns=$(( pr_ts * 1000000000 + 999999999 )); review_from_ms=$(( pr_ts * 1000 ))
     fi
     pr_db="$(ls -t "$HOME/.codex"/logs_*.sqlite 2>/dev/null | head -1 || true)"; delay_check=1 ;;
+  PostModelRequest)                           # Codex hook: after each model response (progress, opt-in)
+    [ "${NOTIFY_PROGRESS:-0}" = 1 ] || exit 0
+    # Codex waits for this hook after every model response: hand the work to a background copy.
+    [ -n "${AGENT_NOTIFY_BG:-}" ] || { AGENT_NOTIFY_BG=1 "$0" "$payload" </dev/null >/dev/null 2>&1 & exit 0; }
+    [ "$(field '.kind')" = sampling ] && [ "$(field '.status')" = completed ] && [ -z "$(field '.agent_id')" ] || exit 0
+    # Push the newest assistant message only when it is commentary not yet sent for this thread.
+    cx_tp="$(field '.transcript_path')"; cx_thread="$(field '.thread_id')"
+    case "$cx_thread" in *[!0-9a-f-]*|"") exit 0 ;; esac
+    [ -f "$cx_tp" ] || exit 0
+    cx_msg="$(tail -n 200 "$cx_tp" | jq -sc '[.[] | select(.type=="response_item" and .payload.type=="message"
+      and .payload.role=="assistant")] | last | select(.payload.phase=="commentary")
+      | {ts: .timestamp, text: (.payload.content | map(.text? // "") | join(""))}' 2>/dev/null || true)"
+    [ -n "$cx_msg" ] || exit 0
+    cx_ts="$(printf '%s' "$cx_msg" | jq -r .ts)"
+    cx_state="${XDG_CACHE_HOME:-$HOME/.cache}/agent-notify/codex-progress-$cx_thread"
+    [ "$cx_ts" \> "$(cat "$cx_state" 2>/dev/null || true)" ] || exit 0
+    mkdir -p "${cx_state%/*}" && printf '%s' "$cx_ts" > "$cx_state"
+    harness=codex; phase=interim
+    agent="Codex"; icon="$ICON_CODEX"; emoji="🔄"; tag="arrows_counterclockwise"; sub="update"; level="active"; call=0
+    project="$(field '.cwd')"; project="${project##*/}"
+    body="$(printf '%s' "$cx_msg" | jq -r .text)" ;;
   *approval*)                                 # Codex legacy notify: never emits approvals (kept as a harmless fallback)
     agent="Codex"; icon="$ICON_CODEX"; emoji="⏳"; tag="hourglass"; sub="needs approval"; level="timeSensitive"; call=1
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
