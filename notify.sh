@@ -87,12 +87,14 @@ type="$(field 'if .hookEventName then "agy:" + .hookEventName else .type // .hoo
 role=lead; phase=final; harness=""
 case "$type" in
   agent-turn-complete)
-    # Codex's conversation-title job also ends as a turn; its whole reply is {"title": "..."}.
-    [ -z "$(field '."last-assistant-message" | fromjson? | select(type=="object" and keys==["title"]) | "title"')" ] || exit 0
-    harness=codex; tid="$(field '."thread-id"')"
+    harness=codex; tid="$(field '."thread-id"')"; cx_sessions="${CODEX_HOME:-$HOME/.codex}/sessions"
     case "$tid" in *[!0-9a-f-]*|"") ;; *)
-      tf="$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$tid.jsonl" 2>/dev/null | head -1)"
-      [ -n "$tf" ] && head -n1 "$tf" | jq -e '.payload.source.subagent? != null' >/dev/null 2>&1 && role=subagent ;;
+      if [ -d "$cx_sessions" ]; then
+        tf="$(find "$cx_sessions" -name "*$tid.jsonl" 2>/dev/null | head -1)"
+        # Codex's own side jobs (thread title, recap) run in ephemeral threads, which are never saved.
+        [ -n "$tf" ] || exit 0
+        head -n1 "$tf" | jq -e '.payload.source.subagent? != null' >/dev/null 2>&1 && role=subagent
+      fi ;;
     esac
     agent="Codex"; icon="$ICON_CODEX"; emoji="✅"; tag="white_check_mark"; sub="turn complete"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
