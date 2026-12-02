@@ -91,9 +91,10 @@ case "$type" in
     case "$tid" in *[!0-9a-f-]*|"") ;; *)
       if [ -d "$cx_sessions" ]; then
         tf="$(find "$cx_sessions" -name "*$tid.jsonl" 2>/dev/null | head -1)"
-        # Codex's own side jobs (thread title, recap) run in ephemeral threads, which are never saved.
-        [ -n "$tf" ] || exit 0
-        head -n1 "$tf" | jq -e '.payload.source.subagent? != null' >/dev/null 2>&1 && role=subagent
+        # Unsaved threads are Codex's own side jobs (thread title, recap), except an ephemeral
+        # session you started yourself (`codex exec --ephemeral`, `codex review`): client codex_exec.
+        [ -n "$tf" ] || [ "$(field '.client')" = codex_exec ] || exit 0
+        [ -n "$tf" ] && head -n1 "$tf" | jq -e '.payload.source.subagent? != null' >/dev/null 2>&1 && role=subagent
       fi ;;
     esac
     agent="Codex"; icon="$ICON_CODEX"; emoji="✅"; tag="white_check_mark"; sub="turn complete"; level="active"; call=0
