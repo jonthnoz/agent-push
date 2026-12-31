@@ -1,17 +1,19 @@
 """Exercise the installed hook against a local Codex metadata endpoint, never a phone."""
 
+import fcntl
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import unix_serve
-
 
 ROOT = Path(__file__).resolve().parents[1]
 THREAD = str(uuid.uuid4())
@@ -38,9 +40,38 @@ class Endpoint:
         self.reads = []
         self.connections = 0
         self.fault = None
+        self.before_reply = None
+        self.loaded = [THREAD, OTHER]
+        self.clients = set()
+        self.stopped = threading.Event()
         self.server = unix_serve(self.handle, str(path))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        self.broadcaster = threading.Thread(target=self.broadcast_changes, daemon=True)
+        self.broadcaster.start()
+
+    def broadcast(self, tid, status):
+        message = json.dumps(
+            {
+                "method": "thread/status/changed",
+                "params": {"threadId": tid, "status": status},
+                "emittedAtMs": 123,
+            }
+        )
+        for ws in list(self.clients):
+            try:
+                ws.send(message)
+            except ConnectionClosed:
+                continue
+
+    def broadcast_changes(self):
+        previous = {}
+        while not self.stopped.wait(0.02):
+            for tid in list(self.loaded):
+                status = self.status(tid, time.monotonic() - self.started)
+                if previous.get(tid) != status:
+                    self.broadcast(tid, status)
+                    previous[tid] = status
 
     def handle(self, ws):
         self.connections += 1
@@ -50,9 +81,20 @@ class Endpoint:
                 self.requests.append(request)
                 method = request["method"]
                 if method == "initialized":
+                    self.clients.add(ws)
                     continue
                 if method == "initialize":
                     ws.send(json.dumps({"id": request["id"], "result": {}}))
+                    continue
+                if method == "thread/loaded/list":
+                    ws.send(
+                        json.dumps(
+                            {
+                                "id": request["id"],
+                                "result": {"data": self.loaded, "nextCursor": None},
+                            }
+                        )
+                    )
                     continue
                 assert method == "thread/read", request
                 tid = request["params"]["threadId"]
@@ -61,7 +103,9 @@ class Endpoint:
                 if self.fault == "disconnect":
                     return
                 if self.fault == "unsupported":
-                    ws.send(json.dumps({"id": request["id"], "error": {"code": -32601}}))
+                    ws.send(
+                        json.dumps({"id": request["id"], "error": {"code": -32601}})
+                    )
                     continue
                 if self.fault == "noise":
                     while True:
@@ -73,15 +117,28 @@ class Endpoint:
                     "status": self.status(tid, elapsed),
                 }
                 if self.fault == "malformed":
-                    thread["status"] = {"type": "active", "activeFlags": "waitingOnApproval"}
+                    thread["status"] = {
+                        "type": "active",
+                        "activeFlags": "waitingOnApproval",
+                    }
+                if self.before_reply is not None:
+                    self.before_reply(ws, tid)
                 ws.send(json.dumps({"id": request["id"], "result": {"thread": thread}}))
-        except Exception:
+        except ConnectionClosed:
             # Disconnects are expected when a detached observer finishes or times out.
-            pass
+            return
+        finally:
+            self.clients.discard(ws)
 
     def close(self):
+        if self.stopped.is_set():
+            return
+        self.stopped.set()
+        for ws in list(self.clients):
+            ws.close()
         self.server.shutdown()
         self.thread.join(timeout=3)
+        self.broadcaster.join(timeout=3)
 
 
 @pytest.fixture
@@ -93,8 +150,8 @@ def hook(tmp_path):
     curl = binary / "curl"
     curl.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
-        "while [ \"$#\" -gt 0 ]; do\n"
-        "  if [ \"$1\" = -d ]; then printf '%s\\n' \"$2\" >> \"$PUSH_LOG\"; exit 0; fi\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = -d ]; then printf \'%s\\n\' "$2" >> "$PUSH_LOG"; exit 0; fi\n'
         "  shift\ndone\n"
     )
     curl.chmod(0o755)
@@ -116,27 +173,56 @@ def hook(tmp_path):
 
     class Hook:
         server = endpoint
+        cache = tmp_path / "cache" / "agent-notify" / "codex-approvals"
+        script = ROOT / "notify.sh"
+        environment = env
+        directory = tmp_path
 
         def delay(self, seconds):
-            config.write_text(f'BARK_URL="https://example.invalid/device"\nNOTIFY_DELAY={seconds}\n')
+            config.write_text(
+                f'BARK_URL="https://example.invalid/device"\nNOTIFY_DELAY={seconds}\n'
+            )
 
         def start(self, tid=THREAD, **fields):
-            payload = {"hook_event_name": "PermissionRequest", "session_id": tid,
-                       "cwd": "/misleading-hook", "tool_name": "Bash",
-                       "tool_input": {"command": "not the pending request"}} | fields
+            payload = {
+                "hook_event_name": "PermissionRequest",
+                "session_id": tid,
+                "cwd": "/misleading-hook",
+                "tool_name": "Bash",
+                "tool_input": {"command": "not the pending request"},
+            } | fields
             begin = time.monotonic()
-            result = subprocess.run([str(ROOT / "notify.sh"), json.dumps(payload)], env=env,
-                                    capture_output=True, timeout=2, check=True)
+            result = subprocess.run(
+                [str(self.script), json.dumps(payload)],
+                env=env,
+                capture_output=True,
+                timeout=2,
+                check=True,
+            )
             assert time.monotonic() - begin < 2
             assert result.stdout == b""
 
         def pushes(self):
-            return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return (
+                [json.loads(line) for line in log.read_text().splitlines()]
+                if log.exists()
+                else []
+            )
 
     yield Hook()
-    endpoint.status = lambda *_: IDLE
-    time.sleep(1.2)
     endpoint.close()
+
+    # The persistent observer must exit after bounded reconnect failure before fixture cleanup.
+    def stopped():
+        for path in (tmp_path / "cache").rglob("*.lock"):
+            with path.open("r+") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+        return True
+
+    wait_for(stopped, timeout=12)
     socket_home.cleanup()
 
 
@@ -149,7 +235,7 @@ def test_auto_review_stays_silent(hook):
 
 
 def test_sustained_human_wait_notifies_once_per_episode(hook):
-    hook.server.status = lambda *_: WAITING
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
     hook.start()
     wait_for(lambda: len(hook.pushes()) == 1)
     hook.start()
@@ -159,13 +245,15 @@ def test_sustained_human_wait_notifies_once_per_episode(hook):
     assert "actual-thread" in hook.pushes()[0]["title"]
     hook.server.status = lambda *_: ACTIVE
     time.sleep(1.2)
-    hook.server.status = lambda *_: WAITING
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
     wait_for(lambda: len(hook.pushes()) == 2)
 
 
 def test_quick_human_answer_stays_silent(hook):
     hook.delay(2)
-    hook.server.status = lambda _tid, elapsed: WAITING if elapsed < 0.6 else IDLE
+    hook.server.status = lambda tid, elapsed: (
+        WAITING if tid == THREAD and elapsed < 0.6 else IDLE
+    )
     hook.start()
     time.sleep(3)
     assert hook.pushes() == []
@@ -173,7 +261,9 @@ def test_quick_human_answer_stays_silent(hook):
 
 def test_late_escalation_has_no_automatic_review_cap(hook):
     hook.delay(0)
-    hook.server.status = lambda _tid, elapsed: ACTIVE if elapsed < 31 else WAITING
+    hook.server.status = lambda tid, elapsed: (
+        WAITING if tid == THREAD and elapsed >= 31 else ACTIVE
+    )
     hook.start()
     time.sleep(30.2)
     assert hook.pushes() == []
@@ -181,16 +271,13 @@ def test_late_escalation_has_no_automatic_review_cap(hook):
 
 
 def test_parallel_requests_keep_human_wait_and_single_observer(hook):
-    hook.server.status = lambda *_: WAITING
-    starts = [threading.Thread(target=hook.start) for _ in range(8)]
-    for start in starts:
-        start.start()
-    for start in starts:
-        start.join()
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+    with ThreadPoolExecutor(max_workers=8) as starts:
+        list(starts.map(lambda _: hook.start(), range(8)))
     wait_for(lambda: len(hook.pushes()) == 1)
     time.sleep(1.2)
     assert len(hook.pushes()) == 1
-    assert hook.server.connections == 1
+    wait_for(lambda: len(hook.server.clients) == 1)
 
 
 def test_threads_are_isolated_and_agent_id_selects_actual_worker(hook):
@@ -204,7 +291,9 @@ def test_threads_are_isolated_and_agent_id_selects_actual_worker(hook):
     assert len(hook.pushes()) == 1
 
 
-@pytest.mark.parametrize("fault", ["wrong-id", "malformed", "unsupported", "disconnect", "noise"])
+@pytest.mark.parametrize(
+    "fault", ["wrong-id", "malformed", "unsupported", "disconnect", "noise"]
+)
 def test_unverified_status_warns_with_bounded_retries(hook, fault):
     hook.delay(0)
     hook.server.fault = fault
@@ -216,14 +305,33 @@ def test_unverified_status_warns_with_bounded_retries(hook, fault):
 
 def test_metadata_only_protocol_and_private_cache(hook):
     hook.delay(0)
-    hook.server.status = lambda *_: WAITING
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
     hook.start()
     wait_for(lambda: len(hook.pushes()) == 1)
     requests = hook.server.requests
-    assert {r["method"] for r in requests} == {"initialize", "initialized", "thread/read"}
-    assert requests[0]["params"] == {"clientInfo": {"name": "codex-backend", "version": "1.0"}}
-    assert all(r["params"] == {"threadId": THREAD, "includeTurns": False}
-               for r in requests if r["method"] == "thread/read")
+    assert {r["method"] for r in requests} == {
+        "initialize",
+        "initialized",
+        "thread/loaded/list",
+        "thread/read",
+    }
+    assert requests[0]["params"] == {
+        "clientInfo": {"name": "codex-backend", "version": "1.0"}
+    }
+    assert all(
+        r["params"]
+        in (
+            {"threadId": THREAD, "includeTurns": False},
+            {"threadId": OTHER, "includeTurns": False},
+        )
+        for r in requests
+        if r["method"] == "thread/read"
+    )
+    assert hook.cache.stat().st_mode & 0o777 == 0o700
+    locks = list(hook.cache.iterdir())
+    assert len(locks) == 1
+    assert locks[0].stat().st_mode & 0o777 == 0o600
+    assert locks[0].read_bytes() == b""
 
 
 def test_invalid_thread_warns(hook):
@@ -232,3 +340,206 @@ def test_invalid_thread_warns(hook):
     wait_for(lambda: len(hook.pushes()) == 1)
     assert "Could not verify" in hook.pushes()[0]["body"]
     assert hook.server.requests == []
+
+
+def test_initial_idle_and_background_wait_after_turn_idle(hook):
+    hook.delay(0)
+    hook.server.status = lambda *_: IDLE
+    hook.start()
+    wait_for(lambda: len(hook.server.reads) >= 2)
+    time.sleep(0.2)
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else IDLE
+    wait_for(lambda: len(hook.pushes()) == 1)
+    hook.server.status = lambda *_: IDLE
+    time.sleep(0.1)
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else IDLE
+    wait_for(lambda: len(hook.pushes()) == 2)
+    assert hook.server.connections == 1
+
+
+def test_clear_rearm_broadcast_between_snapshots(hook):
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    hook.server.broadcast(THREAD, ACTIVE)
+    hook.server.broadcast(THREAD, WAITING)
+    time.sleep(0.25)
+    assert len(hook.pushes()) == 1
+    wait_for(lambda: len(hook.pushes()) == 2)
+
+
+def test_clear_hint_during_fresh_read_restarts_debounce(hook):
+    cleared = []
+
+    def before_reply(ws, tid):
+        reads = sum(read_tid == THREAD for read_tid, _ in hook.server.reads)
+        if tid == THREAD and reads == 2 and not cleared:
+            cleared.append(time.monotonic())
+            ws.send(
+                json.dumps(
+                    {
+                        "method": "thread/status/changed",
+                        "params": {"threadId": THREAD, "status": ACTIVE},
+                    }
+                )
+            )
+
+    hook.server.before_reply = before_reply
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+    hook.start()
+    wait_for(lambda: bool(cleared))
+    time.sleep(0.25)
+    assert hook.pushes() == []
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert time.monotonic() - cleared[0] >= 1
+
+
+def test_broadcast_cannot_authorize_push_without_current_wait(hook):
+    hook.delay(0)
+    hook.start()
+    wait_for(lambda: len(hook.server.reads) >= 2)
+    hook.server.broadcast(THREAD, WAITING)
+    time.sleep(0.5)
+    assert hook.pushes() == []
+
+
+def test_missing_trigger_thread_warns(hook):
+    hook.delay(0)
+    hook.server.loaded = [OTHER]
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert "Could not verify" in hook.pushes()[0]["body"]
+
+
+def test_missing_helper_warns_without_blocking(hook):
+    hook.delay(0)
+    hook.script = hook.directory / "notify.sh"
+    hook.script.write_bytes((ROOT / "notify.sh").read_bytes())
+    hook.script.chmod(0o755)
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert "Could not verify" in hook.pushes()[0]["body"]
+
+
+def test_unavailable_uv_warns_without_blocking(hook):
+    hook.delay(0)
+    uv = hook.directory / "bin" / "uv"
+    uv.write_text("#!/usr/bin/env bash\nset -euo pipefail\nexit 127\n")
+    uv.chmod(0o755)
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert "Could not verify" in hook.pushes()[0]["body"]
+
+
+def test_unavailable_socket_warns(hook):
+    hook.delay(0)
+    hook.server.close()
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert "Could not verify" in hook.pushes()[0]["body"]
+
+
+def test_reconnect_after_origin_unloads_keeps_other_threads(hook):
+    hook.delay(0)
+    hook.start()
+    wait_for(lambda: len(hook.server.reads) >= 2)
+    hook.server.loaded = [OTHER]
+    for ws in list(hook.server.clients):
+        ws.close()
+    wait_for(lambda: hook.server.connections >= 2)
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == OTHER else IDLE
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert hook.pushes()[0]["body"] == "Waiting for your approval in Codex."
+
+
+def test_missing_trigger_warns_while_global_observer_is_running(hook):
+    hook.delay(0)
+    hook.start()
+    wait_for(lambda: len(hook.server.reads) >= 2)
+    hook.start(tid=str(uuid.uuid4()))
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert "Could not verify" in hook.pushes()[0]["body"]
+    assert len(hook.server.clients) == 1
+
+
+def test_unrelated_system_error_keeps_human_wait_observable(hook):
+    hook.delay(0)
+    hook.server.status = lambda tid, _elapsed: (
+        WAITING if tid == THREAD else {"type": "systemError"}
+    )
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert hook.pushes()[0]["body"] == "Waiting for your approval in Codex."
+    hook.server.broadcast(OTHER, {"type": "systemError"})
+    time.sleep(0.1)
+    assert len(hook.server.clients) == 1
+
+
+def test_server_request_id_collision_is_ignored_without_reply(hook):
+    hook.delay(0)
+    sent = []
+
+    def before_reply(ws, _tid):
+        if not sent:
+            sent.append(True)
+            ws.send(
+                json.dumps(
+                    {
+                        "id": hook.server.requests[-1]["id"],
+                        "method": "some/server/request",
+                        "params": {},
+                    }
+                )
+            )
+
+    hook.server.before_reply = before_reply
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert hook.pushes()[0]["body"] == "Waiting for your approval in Codex."
+    assert all("method" in request for request in hook.server.requests)
+
+
+def test_reconnect_rearms_wait_that_may_have_changed_during_outage(hook):
+    hook.delay(0)
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    for ws in list(hook.server.clients):
+        ws.close()
+    # A clear/new wait can occur while disconnected; the snapshot cannot prove continuity.
+    hook.server.status = lambda *_: ACTIVE
+    time.sleep(0.1)
+    hook.server.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+    wait_for(lambda: len(hook.pushes()) == 2)
+    assert all(
+        push["body"] == "Waiting for your approval in Codex." for push in hook.pushes()
+    )
+
+
+def test_distinct_codex_endpoints_do_not_share_observer_lock(hook):
+    hook.delay(0)
+    hook.start()
+    wait_for(lambda: len(hook.server.reads) >= 2)
+    with tempfile.TemporaryDirectory(prefix="ap-socket-") as directory:
+        socket_dir = Path(directory) / "app-server-control"
+        socket_dir.mkdir()
+        second = Endpoint(socket_dir / "app-server-control.sock")
+        second.status = lambda tid, _elapsed: WAITING if tid == THREAD else ACTIVE
+        try:
+            hook.environment["CODEX_HOME"] = directory
+            hook.start()
+            wait_for(lambda: len(hook.pushes()) == 1)
+            assert len(hook.server.clients) == 1
+            assert len(second.clients) == 1
+            assert len(list(hook.cache.iterdir())) == 2
+        finally:
+            second.close()
+
+
+def test_initial_not_loaded_status_warns(hook):
+    hook.delay(0)
+    hook.server.status = lambda *_: {"type": "notLoaded"}
+    hook.start()
+    wait_for(lambda: len(hook.pushes()) == 1)
+    assert "Could not verify" in hook.pushes()[0]["body"]

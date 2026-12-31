@@ -6,8 +6,7 @@ finishes a turn or needs your input.
 Designed for walking away from your terminal: run an agent locally or on any remote machine,
 put your phone in your pocket, and come back when it actually needs you.
 
-Free. No daemon, server, domain, or dedicated binary to install — just a small shell script
-using common Unix tools.
+Free. Uses standard Unix tools, with a small Python helper for Codex approval notifications.
 
 - **iPhone** → [**Bark**](https://bark.day.app) (Apple APNs — reliable, with optional
   **end-to-end encryption**).
@@ -90,12 +89,26 @@ type = "command"
 command = "/Users/you/git/agent-push/notify.sh"
 ```
 
+For approval notifications, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and prewarm the helper beside `notify.sh`:
+```sh
+uv python install 3.14
+uv sync --script codex-approval.py --locked
+```
+Keep `notify.sh`, `codex-approval.py`, and `codex-approval.py.lock` in the same directory.
+The hook runs the pinned helper offline. One lightweight background observer stays connected to the existing
+Codex app-server, including while its conversations are idle. It reads metadata and status broadcasts;
+it never starts a Codex server, subscribes to conversations, or answers approvals.
+
 On the next Codex start you'll get a **"Review hooks"** prompt — pick **Trust all and continue**
 (re-prompts only if you change the hook's `config.toml` entry — command/matcher — not when you edit
-`notify.sh`). The push is **delayed `NOTIFY_DELAY` seconds (default 5)**:
-prompts you answer quickly, or that Codex's automatic reviewer approves, stay quiet; only ones you leave
-sitting ping. Set `NOTIFY_DELAY=0` to fire immediately. Older Codex without the hooks
-system gets "done"-only via `notify`.
+`notify.sh`). A push follows **`NOTIFY_DELAY` seconds of human approval waiting (default 5)**.
+Automatic reviews stay silent, even when they take longer than 30 seconds. Quickly answered prompts stay silent.
+Parallel requests share one conversation alert per observed waiting episode: "Waiting for your approval in Codex."
+The alert uses the thread's project directory, without guessing which tool remains pending.
+Set `NOTIFY_DELAY=0` to alert as soon as a human wait is observed.
+If the helper, dependencies, or native status are unavailable, a warning asks you to check the terminal.
+A connection interruption can cause another reminder after the observer verifies a human wait again.
+`NOTIFY_MAX_WAIT` no longer applies. Older Codex without the hooks system gets "done"-only via `notify`.
 </details>
 
 <details><summary><b>Claude Code</b> — <code>~/.claude/settings.json</code> (merge into existing <code>hooks</code>)</summary>
@@ -235,8 +248,11 @@ Run `chmod +x pending-tool.sh` first. Entirely local (writes a temp file under
 ## Requirements
 **Required:** `curl` and `jq` — install `jq` with `brew install jq` or `sudo apt-get install -y jq`.
 
-**Optional:** `openssl`, only when `BARK_KEY` is set. `sqlite3`, for the Codex approval
-delay — without it, approvals you answer within the delay still ping.
+**Codex approvals:** `uv`, Python 3.14 or newer, and the adjacent `codex-approval.py` helper and lockfile.
+Run `uv sync --script codex-approval.py --locked` before enabling the hook. The helper uses
+Codex's existing local app-server control socket and warns if its status API is unavailable.
+
+**Optional:** `openssl`, only when `BARK_KEY` is set.
 
 macOS or Linux (Windows via WSL).
 

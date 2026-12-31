@@ -60,27 +60,6 @@ agy_last_msg() {
     | last // empty' 2>/dev/null || true
 }
 
-# Summarize a tool payload (Codex PermissionRequest — same shape as Claude's PreToolUse):
-# "Goal: <description>" on top when present, then "<Tool>: <command/arg>". Mirrors pending-tool.sh.
-tool_summary() {
-  printf '%s' "$payload" | jq -r '
-    (.tool_name // "tool") as $raw
-    | ( if ($raw|startswith("mcp__")) then ($raw|split("__")|last) else $raw end ) as $n
-    | ( .tool_input.command // .tool_input.file_path // .tool_input.path // .tool_input.url // .tool_input.query
-        // ([.tool_input | to_entries[] | select(.key != "description") | .value | select(type=="string")] | .[0] // "") ) as $d
-    | ( .tool_input.description // "" ) as $why
-    | ( if ($d|type)=="string" and ($d|length)>0 then "\($n): \(($d|gsub("\\s+";" "))[0:160])" else $n end ) as $what
-    | if ($why|type)=="string" and ($why|length)>0 then "Goal: \(($why|gsub("\\s+";" "))[0:200])\n\($what)" else $what end' 2>/dev/null || true
-}
-
-# agy reuses Claude's event names, so its events are keyed "agy:<event>" (it alone sends hookEventName).
-# Epoch nanoseconds, or "" where neither bash 5 nor GNU date offers sub-second time (macOS).
-now_ns() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s000' "${EPOCHREALTIME//[.,]/}"; return; fi
-  local n; n="$(date +%s%N 2>/dev/null)"
-  case "$n" in *[!0-9]*|"") ;; *) printf '%s' "$n" ;; esac
-}
-
 type="$(field 'if .hookEventName then "agy:" + .hookEventName else .type // .hook_event_name end')"
 # Who sent it (lead or subagent) and whether the agent is done or still working in the background.
 # Unknown stays lead/final, so the push goes out as before.
@@ -100,21 +79,28 @@ case "$type" in
     agent="Codex"; icon="$ICON_CODEX"; emoji="✅"; tag="white_check_mark"; sub="turn complete"; level="active"; call=0
     project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
     body="$(field '."last-assistant-message" // "Turn complete."')" ;;
-  PermissionRequest)                          # Codex: about to ask you to approve a tool (hooks system)
+  PermissionRequest)                          # Codex: observe the actual thread, including automatic review
+    cx_thread="$(field '(.agent_id | select(type == "string" and length > 0)) // .session_id')"
+    cx_script="$(cd -- "$(dirname -- "$0")" && pwd)/notify.sh"
+    cx_helper="${cx_script%/*}/codex-approval.py"
+    cx_delay="${NOTIFY_DELAY:-5}"
+    case "$cx_delay" in *[!0-9]*|"") cx_delay=5 ;; esac
+    # Hooks are synchronous and wait for EOF. Close every inherited stream in the child.
+    ( { if command -v uv >/dev/null 2>&1 && [ -f "$cx_helper" ] && [ -f "$cx_helper.lock" ]; then
+          UV_PYTHON_DOWNLOADS=never uv run --offline --locked --script "$cx_helper" "$cx_thread" "$cx_script" "$cx_delay" && exit 0
+        fi
+        sleep "$cx_delay"
+        "$cx_script" '{"type":"codex-approval-unverified"}'
+      } </dev/null >/dev/null 2>&1 & )
+    exit 0 ;;
+  codex-approval-needed|codex-approval-unverified)
     agent="Codex"; icon="$ICON_CODEX"; emoji="⏳"; tag="hourglass"; sub="needs approval"; level="timeSensitive"; call=1
-    project="$(field '.cwd')"; project="${project##*/}"; [ -n "$project" ] || project="$(basename "$PWD" 2>/dev/null || true)"
-    body="$(tool_summary)"; [ -n "$body" ] || body="Waiting for your approval."
-    # delayed send: remember the session, moment and trace db, to check after the delay
-    # whether this request was already resolved.
-    pr_sid="$(field '.session_id')"; pr_ts="$(date +%s)"; pr_ns="$(now_ns)"
-    # Exact prompt time when the clock has it. Otherwise whole seconds, rounded safely per check:
-    # an answer must come after this second (an earlier answer can share it), a review may start in it.
-    if [ -n "$pr_ns" ]; then
-      pr_ts=$(( pr_ns / 1000000000 )); answered_after_ns=$pr_ns; review_from_ms=$(( pr_ns / 1000000 ))
-    else
-      answered_after_ns=$(( pr_ts * 1000000000 + 999999999 )); review_from_ms=$(( pr_ts * 1000 ))
-    fi
-    pr_db="$(ls -t "$HOME/.codex"/logs_*.sqlite 2>/dev/null | head -1 || true)"; delay_check=1 ;;
+    project="$(field '.cwd')"; project="${project##*/}"
+    body="Waiting for your approval in Codex."
+    if [ "$type" = codex-approval-unverified ]; then
+      emoji="⚠️"; tag="warning"; sub="check terminal"
+      body="Could not verify Codex approval status. Check your terminal for a pending approval."
+    fi ;;
   PostModelRequest)                           # Codex hook: after each model response (progress, opt-in)
     [ "${NOTIFY_PROGRESS:-0}" = 1 ] || exit 0
     # Codex waits for this hook after every model response: hand the work to a background copy.
@@ -255,67 +241,6 @@ send_ntfy() {
 
 send() { [ -n "${BARK_URL:-}" ] && send_bark; [ -n "${NTFY_URL:-}" ] && send_ntfy; return 0; }
 
-# ---- Codex "approval already resolved?" checks ----
-# Best-effort: when a signal is unavailable its check reports "unknown" and the push goes out,
-# so a broken signal costs an extra ping, never a missed one.
-_sql()    { sqlite3 -readonly -cmd '.timeout 200' "$pr_db" "$1" 2>/dev/null; }
-_db_ok()  { [ -n "${pr_db:-}" ] && command -v sqlite3 >/dev/null 2>&1; }
-_sid_ok() { case "${pr_sid:-}" in *[!0-9a-f-]*|"") return 1 ;; *) return 0 ;; esac; }  # SQL-safe
-
-# Manual: you approved or denied (an ExecApproval submission on our session after the prompt).
-approval_answered() {
-  _db_ok && _sid_ok || return 1
-  local n; n="$(_sql "SELECT count(*) FROM logs WHERE ts >= ${pr_ts:-0}
-    AND ts * 1000000000 + ts_nanos > ${answered_after_ns:-0}
-    AND target='codex_core::session::handlers'
-    AND feedback_log_body LIKE '%Approval {%' AND feedback_log_body LIKE '%${pr_sid}%';")" || return 1
-  [ "${n:-0}" -gt 0 ]
-}
-# Auto-review (guardian v2): the reviewer is a subagent thread whose rollout names our session as
-# parent_thread_id; each review is a turn ending in a JSON verdict {"outcome":"allow"|...}.
-# The hook runs before the review it could pre-empt, so this request's review is the earliest one
-# that started at or after the prompt. Prints its state: allow | deny | pending | "" (not started).
-guardian_verdict() {
-  _sid_ok || return 0
-  local f
-  while IFS= read -r f; do
-    head -n1 "$f" | jq -e --arg s "$pr_sid" \
-      '.payload.parent_thread_id==$s and .payload.source.subagent.other=="guardian"' >/dev/null 2>&1 || continue
-    tail -n 300 "$f" | jq -sc '
-      def ms: (.timestamp // "") as $s
-        | ($s | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // 0) * 1000
-          + ((($s | capture("\\.(?<f>[0-9]+)Z$") | .f) // "0") + "00" | .[0:3] | tonumber);
-      reduce .[] as $e ([];
-        if $e.type=="event_msg" and $e.payload.type=="task_started"
-        then . + [{start: ($e | ms), outcome: "pending"}]
-        elif $e.type=="response_item" and $e.payload.role=="assistant" and length > 0
-        then (($e.payload.content | map(.text? // empty) | join("") | fromjson? | .outcome) // null) as $o
-             | if $o then .[-1].outcome = $o else . end
-        else . end) | .[]' 2>/dev/null
-  done < <(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name '*.jsonl' -mmin -2 2>/dev/null) \
-  | jq -sr --argjson t "${review_from_ms:-0}" 'map(select(.start >= $t)) | sort_by(.start) | first | .outcome // empty' \
-      2>/dev/null || true
-}
-
-# Fire-and-forget in a detached child. Codex PermissionRequest hooks run synchronously AND
-# Codex waits for the hook's stdout to reach EOF — so the child must redirect fd 0/1/2 OFF
-# the inherited pipe (</dev/null >/dev/null 2>&1), else a slow send would block the approval
-# prompt until it finishes. (`async` hook option is parsed but not supported by Codex yet.)
-if [ "${delay_check:-0}" = 1 ]; then
-  # Codex approvals only: poll until NOTIFY_DELAY (default 5s), then push unless this request was
-  # resolved: you answered it, or the reviewer allowed it. While its review is still running, keep
-  # waiting (capped at NOTIFY_MAX_WAIT) so a slow auto-approve resolves first.
-  ( { deadline=$(( pr_ts + ${NOTIFY_DELAY:-5} )); hard=$(( pr_ts + ${NOTIFY_MAX_WAIT:-30} ))
-      while : ; do
-        verdict="$(guardian_verdict)"
-        if [ "$verdict" = allow ] || approval_answered; then exit 0; fi
-        now="$(date +%s)"
-        if [ "$now" -ge "$deadline" ] && ! { [ "$verdict" = pending ] && [ "$now" -lt "$hard" ]; }; then break; fi
-        sleep 1
-      done
-      send
-    } </dev/null >/dev/null 2>&1 & )
-else
-  ( { send; } </dev/null >/dev/null 2>&1 & )
-fi
+# Detached sends keep every agent's hook responsive, including slow HTTPS calls.
+( { send; } </dev/null >/dev/null 2>&1 & )
 exit 0
