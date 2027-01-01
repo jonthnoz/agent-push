@@ -36,7 +36,15 @@ Edit `~/.config/agent-notify/config.env`: set `BARK_URL`, and `BARK_KEY` if encr
 Note the **absolute path** to `notify.sh` (e.g. `~/git/agent-push/notify.sh`) — you need it below.
 
 ## 3. Wire the agents the user actually uses (ask which)
-**Codex** — in `~/.codex/config.toml`:
+**Codex** — install `uv` and Python 3.14, then prewarm the pinned helper:
+```sh
+uv python install 3.14
+uv sync --script codex-approval.py --locked
+```
+Keep `codex-approval.py` and `codex-approval.py.lock` beside `notify.sh`, including on remote servers.
+The hook runs `uv run --offline --locked --script` against the existing Codex app-server control socket.
+One lightweight observer remains connected across idle conversations. It never starts a Codex server,
+subscribes to conversations, or answers an approval. Configure `~/.codex/config.toml`:
 ```toml
 # "done" notifications (fires only on turn-complete, never on approvals):
 notify = ["/ABS/PATH/notify.sh"]
@@ -53,8 +61,13 @@ If a `notify` line already exists, DON'T silently replace it — show the user, 
 Two things to tell the user about the hook: (1) on the next Codex start they'll get a **"Review hooks"**
 prompt — they must pick **Trust all and continue** or it won't run (trust is keyed to the config entry —
 command/matcher — so editing `notify.sh` later does NOT re-prompt; changing the `config.toml` hook does);
-(2) approval pushes are **delayed `NOTIFY_DELAY` seconds (default 5)**: prompts answered quickly or auto-approved
-by Codex's reviewer stay silent; only ones left sitting ping. `NOTIFY_DELAY=0` disables the delay.
+(2) approval pushes follow **`NOTIFY_DELAY` seconds of observed human waiting (default 5)**.
+Automatic reviews and quickly answered prompts stay silent. There is no automatic-review time cap;
+legacy `NOTIFY_MAX_WAIT` is unused. Parallel requests share one generic alert per observed waiting episode,
+"Waiting for your approval in Codex.", with the actual thread's project directory.
+If the helper, dependencies, or native status are unavailable, a warning asks the user to check the terminal.
+After a connection interruption, a verified human wait can produce another reminder.
+`NOTIFY_DELAY=0` disables the debounce.
 The `PermissionRequest` event only exists on Codex >= ~0.144; older Codex gets "done"-only via `notify`.
 
 **Claude Code** — in `~/.claude/settings.json`, add under `"hooks"`:
